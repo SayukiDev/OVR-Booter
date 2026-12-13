@@ -1,10 +1,15 @@
 name: Release
 
-# Run by hand. Builds the version in mygo.json for Linux and Windows and
-# publishes it as the release v<version>, tagging the commit it ran on.
+# Run by hand. Builds for Linux and Windows and publishes the release of
+# the tag given, tagging the commit it ran on. With no tag given, the
+# release is v<version> of mygo.json.
 on:
   workflow_dispatch:
     inputs:
+      tag:
+        description: Tag to release, such as v0.2.0 (empty for the version in mygo.json)
+        type: string
+        default: ""
       draft:
         description: Create the release as a draft
         type: boolean
@@ -30,14 +35,23 @@ jobs:
         id: read
         env:
           GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
         run: |
           set -euo pipefail
-          version="$(jq -er .version mygo.json)"
+          # The version the packages carry is the tag's, without its v.
+          if [ -n "$TAG" ]; then
+            version="${TAG#v}"
+          else
+            version="$(jq -er .version mygo.json)"
+          fi
+          if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::\"${version}\" is not a version like 1.2.3."
+            exit 1
+          fi
           tag="v${version}"
-          # Stop before building: a release is not replaced. Bump the
-          # version in mygo.json first.
+          # Stop before building: a release is not replaced.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::Release ${tag} already exists. Bump the version in mygo.json."
+            echo "::error::Release ${tag} already exists."
             exit 1
           fi
           echo "version=${version}" >> "$GITHUB_OUTPUT"
@@ -57,6 +71,16 @@ jobs:
         run: pacman -Syu --noconfirm --needed go
 
       - uses: actions/checkout@v7
+
+      # mygo build takes the version from mygo.json, which the tag given
+      # may differ from.
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i -E 's/("version": *")[^"]*"/\1'"$VERSION"'"/' mygo.json
+          grep -F "\"version\": \"$VERSION\"" mygo.json
 
       - name: Build
         run: |
@@ -89,6 +113,16 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+
+      # mygo build takes the version from mygo.json, which the tag given
+      # may differ from.
+      - name: Set the version
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          sed -i -E 's/("version": *")[^"]*"/\1'"$VERSION"'"/' mygo.json
+          grep -F "\"version\": \"$VERSION\"" mygo.json
 
       - name: Build
         run: go run ./scripts/build --installer
