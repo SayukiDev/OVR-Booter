@@ -1,0 +1,22 @@
+{
+  "name": "OVR-Booter",
+  "identifier": "com.sayukidev.ovrbooter",
+  "version": "0.1.0",
+  "license": "AGPL-3.0-only",
+  "icon": "winres/appicon.png",
+  "windows": {
+    "displayName": "OVR Booter"
+  },
+  "linux": {
+    "maintainer": "SayukiDev",
+    "comment": "Starts your apps with SteamVR, or from its dashboard",
+    "categories": ["Utility", "Game"],
+    "webview": false,
+    "command": ["ovr-booter"],
+    "depends": {
+      "arch": ["libayatana-appindicator"],
+      "deb": ["libayatana-appindicator3-1"],
+      "rpm": ["libayatana-appindicator-gtk3"]
+    }
+  }
+}

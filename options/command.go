@@ -1,0 +1,81 @@
+package options
+
+import (
+	"path/filepath"
+	"runtime"
+	"strings"
+)
+
+// QuoteCommand is the command line that runs the program at path: the path
+// itself, quoted for the shell where it holds what the shell would read
+// otherwise.
+func QuoteCommand(path string) string {
+	return quoteCommand(path, runtime.GOOS == "windows")
+}
+
+func quoteCommand(path string, windows bool) string {
+	if windows {
+		if strings.ContainsAny(path, " \t&()^%!,;=") {
+			return `"` + path + `"`
+		}
+		return path
+	}
+	plain := path != ""
+	for _, r := range path {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' ||
+			strings.ContainsRune("/._-+:@%,", r) || r > 0x7f) {
+			plain = false
+			break
+		}
+	}
+	if plain {
+		return path
+	}
+	return "'" + strings.ReplaceAll(path, "'", `'\''`) + "'"
+}
+
+// CommandPath is the program a command line runs, when the line names it by
+// an absolute path, and "" when it does not: a name the shell looks up, a
+// variable set first, or anything else of the shell's.
+func CommandPath(line string) string {
+	word := firstWord(strings.TrimSpace(line), runtime.GOOS == "windows")
+	if !filepath.IsAbs(word) {
+		return ""
+	}
+	return filepath.Clean(word)
+}
+
+// firstWord is the first word of a command line as the shell reads it, the
+// quotes taken off.
+func firstWord(line string, windows bool) string {
+	var b strings.Builder
+	quote := rune(0)
+	escaped := false
+	for _, r := range line {
+		switch {
+		case escaped:
+			b.WriteRune(r)
+			escaped = false
+		case quote != 0:
+			switch {
+			case r == quote:
+				quote = 0
+			case r == '\\' && quote == '"' && !windows:
+				escaped = true
+			default:
+				b.WriteRune(r)
+			}
+		case r == '"' || r == '\'' && !windows:
+			quote = r
+		case r == '\\' && !windows:
+			escaped = true
+		case r == ' ' || r == '\t':
+			return b.String()
+		case !windows && strings.ContainsRune(";&|<>()", r):
+			return b.String()
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
