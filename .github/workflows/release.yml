@@ -1,0 +1,128 @@
+name: Release
+
+# Run by hand. Builds the version in mygo.json for Linux and Windows and
+# publishes it as the release v<version>, tagging the commit it ran on.
+on:
+  workflow_dispatch:
+    inputs:
+      draft:
+        description: Create the release as a draft
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      tag: ${{ steps.read.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version
+        id: read
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version="$(jq -er .version mygo.json)"
+          tag="v${version}"
+          # Stop before building: a release is not replaced. Bump the
+          # version in mygo.json first.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::Release ${tag} already exists. Bump the version in mygo.json."
+            exit 1
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+  linux:
+    needs: version
+    runs-on: ubuntu-latest
+    # Arch has makepkg, which the Arch package needs. The Debian and the
+    # RPM package are written by mygo build itself, with no tools.
+    container: archlinux:base-devel
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install Go
+        run: pacman -Syu --noconfirm --needed go
+
+      - uses: actions/checkout@v7
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          # makepkg refuses to run as root, which the container is.
+          useradd -m builder
+          chown -R builder: .
+          runuser -u builder -- env HOME=/home/builder \
+            go run ./scripts/build --format deb,rpm,arch
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: linux
+          path: |
+            dist/linux-amd64/*.tar.gz
+            dist/linux-amd64/*.deb
+            dist/linux-amd64/*.rpm
+            dist/linux-amd64/*.pkg.tar.zst
+          if-no-files-found: error
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        run: go run ./scripts/build --installer
+
+      # The installer alone: the executable next to it is what it installs.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/windows-amd64/ovr-booter-setup-*.exe
+          if-no-files-found: error
+
+  release:
+    needs: [version, linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: assets
+          merge-multiple: true
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum * > SHA256SUMS
+          cat SHA256SUMS
+          args=(--repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --title "$TAG" --generate-notes)
+          if [ "$DRAFT" = "true" ]; then
+            args+=(--draft)
+          fi
+          gh release create "$TAG" "${args[@]}" *

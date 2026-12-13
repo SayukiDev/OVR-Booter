@@ -29,6 +29,7 @@ go run ./scripts/build         # 配布物を dist/<os>-<arch>/ に作る
 go run ./scripts/build --format deb       # Debian パッケージだけ
 go run ./scripts/build --format deb,rpm   # 複数はカンマ区切り
 go run ./scripts/build --format arch      # Arch Linux のパッケージ (*.pkg.tar.zst)
+go run ./scripts/build --installer        # Windows のインストーラーも作る (Windows 上で。NSIS は自動で取得)
 ```
 
 配布物のビルドは必ず `scripts/build` で行います。`mygo build` はこのスクリプトの中で、`go.mod` と同じ版の CLI を使って実行されるので、直接は呼びません。

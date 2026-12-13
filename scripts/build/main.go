@@ -4,6 +4,7 @@
 //	go run ./scripts/build --format deb       # the Debian package alone
 //	go run ./scripts/build --format deb,rpm   # the Debian and the RPM package
 //	go run ./scripts/build --format arch      # the Arch Linux package (*.pkg.tar.zst)
+//	go run ./scripts/build --installer        # with the Windows installer (on Windows)
 //
 // It is the one way to build a release: mygo build is run from here, with
 // the version of the CLI that go.mod's library has, and is not run by hand.
@@ -63,8 +64,15 @@ func run(dir string, env []string, name string, args ...string) error {
 // mygoBuild builds the app with mygo build, for the system in env or the
 // one this runs on. The CLI is run at the library's version whether one is
 // installed or not: an installed one may be of another.
-func mygoBuild(dir string, env []string) error {
-	return run(dir, env, "go", "run", "github.com/egoist/mygo/cmd/mygo@"+mygoVersion, "build", "-skip-installer")
+//
+// The Windows installer is left out unless installer is set: making it
+// takes NSIS, which mygo build downloads when it is not installed.
+func mygoBuild(dir string, env []string, installer bool) error {
+	args := []string{"run", "github.com/egoist/mygo/cmd/mygo@" + mygoVersion, "build"}
+	if !installer {
+		args = append(args, "-skip-installer")
+	}
+	return run(dir, env, "go", args...)
 }
 
 // formats are the packages --format takes.
@@ -142,10 +150,13 @@ func list(dir, dist string) {
 }
 
 // build builds the app. want names the packages to leave in dist, nil for
-// what mygo build writes by itself.
-func build(want map[string]bool) error {
+// what mygo build writes by itself. installer adds the Windows installer.
+func build(want map[string]bool, installer bool) error {
 	if want != nil && runtime.GOOS != "linux" {
 		return errors.New("--format: the packages are those of Linux, and are built there")
+	}
+	if installer && runtime.GOOS != "windows" {
+		return errors.New("--installer: the installer is that of Windows, and is built there")
 	}
 	if want["arch"] {
 		if _, err := exec.LookPath("makepkg"); err != nil {
@@ -169,7 +180,7 @@ func build(want map[string]bool) error {
 			return err
 		}
 	}
-	if err := mygoBuild(dir, env); err != nil {
+	if err := mygoBuild(dir, env, installer); err != nil {
 		return err
 	}
 	if want == nil {
@@ -202,6 +213,7 @@ func build(want map[string]bool) error {
 
 func main() {
 	format := flag.String("format", "", "the Linux packages to build, comma separated: "+strings.Join(formats, ", ")+" (default: those of mygo.json)")
+	installer := flag.Bool("installer", false, "also build the Windows installer (<name>-setup-<version>-<arch>.exe), on Windows")
 	flag.Parse()
 	var want map[string]bool
 	if *format != "" {
@@ -211,7 +223,7 @@ func main() {
 			os.Exit(2)
 		}
 	}
-	if err := build(want); err != nil {
+	if err := build(want, *installer); err != nil {
 		fmt.Fprintln(os.Stderr, "build:", err)
 		os.Exit(1)
 	}
