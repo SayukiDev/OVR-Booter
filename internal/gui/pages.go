@@ -35,15 +35,20 @@ func vrBanner(c *ui.Context, t *theme.Theme, snap state.Snapshot) {
 // appsPage is what the apps are doing: a row for each, with what starts
 // and stops it. Registering them and setting them up is another page's.
 func (a *App) appsPage(c *ui.Context, t *theme.Theme, snap state.Snapshot) {
-	running := 0
+	// The event apps are not worked by hand, and not counted.
+	running, all := 0, 0
 	for _, app := range a.opt.Apps {
+		if app.Event {
+			continue
+		}
+		all++
 		if snap.Apps[app.ID].Running {
 			running++
 		}
 	}
 	a.header(c, t, pageApps.title(), func() {
-		if len(a.opt.Apps) > 0 {
-			ui.Text(c, strconv.Itoa(running)+" / "+strconv.Itoa(len(a.opt.Apps))+" 実行中").
+		if all > 0 {
+			ui.Text(c, strconv.Itoa(running)+" / "+strconv.Itoa(all)+" 実行中").
 				FontSize(sizeBody).TextColor(t.Scheme.OnSurfaceVariant).SingleLine()
 		}
 	})
@@ -110,7 +115,7 @@ func statusText(s state.AppStatus) string {
 // the small print of its row.
 func traits(app *options.App) string {
 	var parts []string
-	if app.AutoStart {
+	if app.AutoStart || app.Event {
 		var when []string
 		if app.StartsOn() == options.StartOnBooter {
 			when = append(when, "Booter 起動時")
@@ -119,6 +124,9 @@ func traits(app *options.App) string {
 			when = append(when, strconv.Itoa(app.StartDelay)+" 秒後")
 		}
 		text := "自動起動"
+		if app.Event {
+			text = "イベント"
+		}
 		if len(when) > 0 {
 			text += " (" + strings.Join(when, " ・ ") + ")"
 		}
@@ -138,7 +146,7 @@ func appTitle(app *options.App) string {
 }
 
 // appRow is one app of the apps page: its state, and the button that
-// starts it, or stops it while it runs.
+// starts it, or stops it while it runs. An event app has no button.
 func (a *App) appRow(c *ui.Context, t *theme.Theme, app *options.App, s state.AppStatus) {
 	ui.Row(c.Key(app.ID)).FillWidth().MinHeight(60).Padding(8, 18).Gap(14).AlignItems(ui.Center).Children(func() {
 		dot, fg := t.Scheme.Outline, t.Scheme.OnSurfaceVariant
@@ -154,12 +162,19 @@ func (a *App) appRow(c *ui.Context, t *theme.Theme, app *options.App, s state.Ap
 		ui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
 			ui.Text(c, appTitle(app)).FontSize(sizeTitle).FontWeight(600).TextColor(t.Scheme.OnSurface).SingleLine()
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, statusText(s)).FontSize(sizeSmall).TextColor(fg).SingleLine()
+				status := statusText(s)
+				if app.Event && s == (state.AppStatus{}) {
+					status = "未実行"
+				}
+				ui.Text(c, status).FontSize(sizeSmall).TextColor(fg).SingleLine()
 				if tr := traits(app); tr != "" {
 					ui.Text(c, tr).FontSize(sizeSmall).TextColor(t.Scheme.OnSurfaceVariant).SingleLine()
 				}
 			})
 		})
+		if app.Event {
+			return
+		}
 		id := app.ID
 		start := func() {
 			if err := a.l.Start(id); err != nil {
@@ -416,14 +431,36 @@ func (a *App) appCard(c *ui.Context, t *theme.Theme, i int, app *options.App, af
 				}
 			}
 
-			settingRow(c, t, "自動的に起動する", "手で起動しなくても、下で選んだタイミングでこのアプリを起動します。", func() {
-				if toggle(c, t, &app.AutoStart) {
-					a.apply(c)
-				}
-			})
-			if app.AutoStart {
+			settingRow(c, t, "イベントモード",
+				"OVR Booter の開始時と終了時に 1 回ずつだけ実行します。手動では操作できず、ダッシュボードにも表示しません。", func() {
+					if toggle(c, t, &app.Event) {
+						a.apply(c)
+					}
+				})
+			if app.Event {
+				ui.Column(c.Key("event-args")).FillWidth().Gap(10).Children(func() {
+					if textField(c, t, &app.StartArgs, "開始時 (Start) の引数", "").input.Changed() {
+						a.applySoon(c)
+					}
+					if textField(c, t, &app.ExitArgs, "終了時 (Exit) の引数", "").input.Changed() {
+						a.applySoon(c)
+					}
+					meta(c, t, "上の実行内容の後ろに付けて実行します。空なら引数を付けずに実行します。")
+				})
+			} else {
+				settingRow(c, t, "自動的に起動する", "手で起動しなくても、下で選んだタイミングでこのアプリを起動します。", func() {
+					if toggle(c, t, &app.AutoStart) {
+						a.apply(c)
+					}
+				})
+			}
+			if app.AutoStart || app.Event {
 				ui.Column(c.Key("start-on")).FillWidth().Gap(6).Padding(2, 0).Children(func() {
-					ui.Text(c, "起動するタイミング").FontSize(sizeBody).TextColor(t.Scheme.OnSurface)
+					title := "起動するタイミング"
+					if app.Event {
+						title = "開始時に実行するタイミング"
+					}
+					ui.Text(c, title).FontSize(sizeBody).TextColor(t.Scheme.OnSurface)
 					on := 0
 					if app.StartsOn() == options.StartOnBooter {
 						on = 1
@@ -447,8 +484,12 @@ func (a *App) appCard(c *ui.Context, t *theme.Theme, i int, app *options.App, af
 						}
 					})
 			}
+			detached := "ON: OVR Booter を終了してもアプリは動き続けます。OFF: OVR Booter の終了と一緒に必ず停止します。次の起動から反映されます。"
+			if app.Event {
+				detached = "ON: 終了時の実行の完了を待たずに OVR Booter を終了します。OFF: 完了を最大 10 秒待ち、終わらなければ停止します。開始時に実行したものも、OFF なら OVR Booter の終了と一緒に停止します。"
+			}
 			settingRow(c, t, "別プロセスで起動する",
-				"ON: OVR Booter を終了してもアプリは動き続けます。OFF: OVR Booter の終了と一緒に必ず停止します。次の起動から反映されます。", func() {
+				detached, func() {
 					if toggle(c, t, &app.Detached) {
 						a.apply(c)
 					}

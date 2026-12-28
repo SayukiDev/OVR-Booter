@@ -5,6 +5,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
@@ -479,4 +480,43 @@ func TestCommandFromDialog(t *testing.T) {
 	if app = &a.opt.Apps[0]; app.Command != "/usr/bin/other" || app.WorkDir != "/srv/data" {
 		t.Fatalf("app = %+v", *app)
 	}
+}
+
+// TestEventMode sets an app to event mode: its arguments are set apart, and
+// the apps page shows it with nothing to work it by.
+func TestEventMode(t *testing.T) {
+	a, _, tt := newApp(t)
+	a.opt.Apps = []options.App{{ID: "one", Kind: options.KindCommand, Name: "One", Command: "one"}}
+	a.page = pageRegister
+	tt.Frame()
+	click(t, tt, "One")
+	flip(t, tt, "イベントモード")
+	app := &a.opt.Apps[0]
+	if !app.Event || tt.HasText("自動的に起動する") || !tt.HasText("開始時に実行するタイミング") {
+		t.Fatalf("app = %+v, texts = %q", *app, tt.Texts())
+	}
+	// The text goes in under the field's label.
+	fill := func(label, text string) {
+		t.Helper()
+		r, ok := tt.Find(label)
+		if !ok {
+			t.Fatalf("no field %q", label)
+		}
+		tt.ClickAt(r.X+20, r.Y+r.H+8)
+		tt.Type(text)
+	}
+	fill("開始時 (Start) の引数", "--on")
+	fill("終了時 (Exit) の引数", "--off")
+	tt.Advance(time.Second)
+	if app.StartArgs != "--on" || app.ExitArgs != "--off" {
+		t.Fatalf("app = %+v", *app)
+	}
+	snapshot(t, tt, "gui-register-event")
+
+	click(t, tt, "アプリ")
+	if !tt.HasText("未実行") || !tt.HasText("イベント") ||
+		slices.Contains(tt.Texts(), "起動") || tt.HasText("0 / 1 実行中") {
+		t.Fatalf("texts = %q", tt.Texts())
+	}
+	snapshot(t, tt, "gui-apps-event")
 }

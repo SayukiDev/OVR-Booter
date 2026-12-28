@@ -453,3 +453,60 @@ func TestStopForVR(t *testing.T) {
 		t.Fatalf("tied %v, loose %v, booter %v", m.Running("tied"), m.Running("loose"), m.Running("booter"))
 	}
 }
+
+// An event app runs once as the booter starts and once as it quits, each
+// time with its own arguments, and never by hand.
+func TestEventApp(t *testing.T) {
+	dir := t.TempDir()
+	prog := filepath.Join(dir, "event.sh")
+	if err := os.WriteFile(prog, []byte("#!/bin/sh\nfor a; do printf '[%s]' \"$a\"; done >> \"$0.$1\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	out := func(name string) string {
+		data, _ := os.ReadFile(prog + "." + name)
+		return string(data)
+	}
+	st := state.New()
+	m := New(st)
+	m.exitWait = 300 * time.Millisecond
+	// Another one that runs already does not keep the event from running.
+	m.running = func(string, []string) handle { t.Error("looked for a running app"); return nil }
+	m.resolve = func(string) (apps.Entry, error) {
+		return apps.Entry{Path: prog, Args: []string{"app"}}, nil
+	}
+	m.SetApps([]options.App{
+		{ID: "cmd", Name: "cmd", Kind: options.KindCommand, Command: prog, Event: true, StartArgs: "cmd 'on 1'", ExitArgs: "cmd off"},
+		{ID: "app", Name: "app", Kind: options.KindApp, Event: true, StartArgs: "'on 1'", ExitArgs: "off"},
+		{ID: "slow", Name: "slow", Kind: options.KindCommand, Command: "sleep", Event: true, StartArgs: "0", ExitArgs: "300"},
+	})
+
+	if err := m.Start("cmd"); err == nil {
+		t.Error("an event app started by hand")
+	}
+	m.AutoStart(options.StartOnBooter)
+	if len(st.Get().Apps) != 0 {
+		t.Fatalf("an event ran at another time: %+v", st.Get().Apps)
+	}
+	// SteamVR coming back runs nothing again.
+	for range 2 {
+		m.AutoStart(options.StartOnSteamVR)
+		for _, id := range []string{"cmd", "app", "slow"} {
+			if s := waitStatus(t, st, id, func(s state.AppStatus) bool { return !s.Running }); s.Failed {
+				t.Fatalf("%s: %+v", id, s)
+			}
+		}
+	}
+	if out("cmd") != "[cmd][on 1]" || out("app") != "[app][on 1]" {
+		t.Fatalf("at the start: %q, %q", out("cmd"), out("app"))
+	}
+
+	began := time.Now()
+	m.Shutdown()
+	m.Shutdown()
+	if d := time.Since(began); d > 3*time.Second {
+		t.Errorf("the slow event held the end up for %v", d)
+	}
+	if out("cmd") != "[cmd][on 1][cmd][off]" || out("app") != "[app][on 1][app][off]" {
+		t.Fatalf("at the end: %q, %q", out("cmd"), out("app"))
+	}
+}

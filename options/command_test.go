@@ -1,6 +1,9 @@
 package options
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestCommandWords(t *testing.T) {
 	for _, c := range []struct {
@@ -31,5 +34,22 @@ func TestCommandWords(t *testing.T) {
 	}
 	if got := CommandPath("steam -silent"); got != "" {
 		t.Errorf("a name gave %q", got)
+	}
+}
+
+func TestSplitArgs(t *testing.T) {
+	for _, c := range []struct {
+		line    string
+		windows bool
+		want    []string
+	}{
+		{"  ", false, nil},
+		{` --a  "b c" 'd "e' f\ g ""`, false, []string{"--a", "b c", `d "e`, "f g", ""}},
+		{`"a\"b\n"`, false, []string{`a"b\n`}},
+		{`--dir C:\Tools "C:\My Dir" it's`, true, []string{"--dir", `C:\Tools`, `C:\My Dir`, "it's"}},
+	} {
+		if got := splitArgs(c.line, c.windows); !slices.Equal(got, c.want) {
+			t.Errorf("%q = %q, want %q", c.line, got, c.want)
+		}
 	}
 }

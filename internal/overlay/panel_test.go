@@ -68,11 +68,16 @@ func TestPanelStartsAndStops(t *testing.T) {
 		{ID: "b", Name: "OSC Router", AutoStart: true},
 		{ID: "c", Name: "Face Tracking"},
 		{ID: "d", Name: "Recorder"},
+		{ID: "e", Name: "Hook", Event: true},
 	}
 	st.SetApp("c", state.AppStatus{Note: "異常終了しました (終了コード 1)", Failed: true})
 	tt.Frame()
 	if !tt.HasText("0 / 4 実行中") || !tt.HasText("停止中 ・ 自動起動") || !tt.HasText("異常終了しました (終了コード 1)") {
 		t.Fatalf("texts = %q", tt.Texts())
+	}
+
+	if tt.HasText("Hook") {
+		t.Error("the event app has a tile")
 	}
 
 	if err := tt.Click("VRCX"); err != nil {

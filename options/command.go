@@ -79,3 +79,55 @@ func firstWord(line string, windows bool) string {
 	}
 	return b.String()
 }
+
+// SplitArgs splits arguments typed on one line into words, the quotes taken
+// off, for a program that is run without a shell.
+func SplitArgs(line string) []string {
+	return splitArgs(line, runtime.GOOS == "windows")
+}
+
+func splitArgs(line string, windows bool) []string {
+	var args []string
+	var b strings.Builder
+	quote := rune(0)
+	// word says one has begun: a pair of quotes alone is an empty word.
+	word, escaped := false, false
+	for _, r := range line {
+		switch {
+		case escaped:
+			// Within double quotes the shell keeps a backslash before
+			// anything it does not escape there.
+			if quote == '"' && !strings.ContainsRune("\"\\$`", r) {
+				b.WriteRune('\\')
+			}
+			b.WriteRune(r)
+			escaped = false
+		case r == '\\' && !windows && quote != '\'':
+			word, escaped = true, true
+		case quote != 0:
+			if r == quote {
+				quote = 0
+			} else {
+				b.WriteRune(r)
+			}
+		case r == '"' || r == '\'' && !windows:
+			word, quote = true, r
+		case r == ' ' || r == '\t':
+			if word {
+				args = append(args, b.String())
+				b.Reset()
+				word = false
+			}
+		default:
+			word = true
+			b.WriteRune(r)
+		}
+	}
+	if escaped {
+		b.WriteRune('\\')
+	}
+	if word {
+		args = append(args, b.String())
+	}
+	return args
+}

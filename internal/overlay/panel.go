@@ -4,6 +4,7 @@
 package overlay
 
 import (
+	"slices"
 	"time"
 
 	"OVR-Booter/internal/state"
@@ -47,7 +48,8 @@ var (
 
 func (p *Panel) View(c *ui.Context) {
 	t := useTheme(c)
-	apps := p.L.Apps()
+	// The event apps are not worked by hand: they have no tile.
+	apps := slices.DeleteFunc(slices.Clone(p.L.Apps()), func(a options.App) bool { return a.Event })
 	snap := p.St.Get()
 
 	running := 0

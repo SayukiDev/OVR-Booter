@@ -4,6 +4,7 @@
 package launcher
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -23,6 +24,10 @@ import (
 
 // grace is how long an app asked to stop is given before it is killed.
 const grace = 3 * time.Second
+
+// exitWait is how long the booter that quits waits for the event apps it
+// runs then.
+const exitWait = 10 * time.Second
 
 // appKeyEnv is where SteamVR tells a program it starts which app it is. An
 // app started by the booter must not inherit it: SteamVR would take the app
@@ -86,6 +91,8 @@ type Manager struct {
 	// second is how long a second of an app's delay takes; a test sets a
 	// shorter one.
 	second time.Duration
+	// exitWait is the constant; a test sets a shorter one.
+	exitWait time.Duration
 
 	mu    sync.Mutex
 	apps  []options.App
@@ -93,12 +100,16 @@ type Manager struct {
 	// waiting holds the timers of the apps that wait out their delay
 	// before they start, by their IDs.
 	waiting map[string]*time.Timer
-	closed  bool
+	// fired holds the IDs of the event apps whose run at the start is done:
+	// SteamVR coming back does not bring another.
+	fired  map[string]bool
+	closed bool
 }
 
 func New(st *state.Store) *Manager {
 	return &Manager{st: st, log: logs.Named("launcher"), resolve: apps.Resolve, running: findRunning,
-		second: time.Second, procs: map[string]*proc{}, waiting: map[string]*time.Timer{}}
+		second: time.Second, exitWait: exitWait,
+		procs: map[string]*proc{}, waiting: map[string]*time.Timer{}, fired: map[string]bool{}}
 }
 
 // SetApps gives the manager the apps of the settings as they are now. An
@@ -108,7 +119,7 @@ func (m *Manager) SetApps(list []options.App) {
 	keep, auto := map[string]bool{}, map[string]bool{}
 	for _, a := range list {
 		keep[a.ID] = true
-		auto[a.ID] = a.AutoStart
+		auto[a.ID] = a.AutoStart || a.Event
 	}
 	m.mu.Lock()
 	m.apps = list
@@ -152,7 +163,7 @@ func (m *Manager) startLater(a options.App, delay time.Duration) {
 	id := a.ID
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed || m.procs[id] != nil || m.waiting[id] != nil {
+	if m.closed || m.procs[id] != nil || m.waiting[id] != nil || a.Event && m.fired[id] {
 		return
 	}
 	var t *time.Timer
@@ -166,7 +177,7 @@ func (m *Manager) startLater(a options.App, delay time.Duration) {
 		}
 		m.mu.Unlock()
 		if mine {
-			_ = m.Start(id)
+			_ = m.start(id, false)
 		}
 	})
 	m.waiting[id] = t
@@ -244,10 +255,36 @@ func (m *Manager) specOf(a options.App) (spec, error) {
 	return spec{path: path, args: e.Args, dir: dir}, nil
 }
 
-// Start starts the app with an ID, unless it is running: one that waits out
-// its delay starts now. Why it could not is returned, and written to the
-// state as well.
+// prepare is specOf with arguments added, once the folder is known to be
+// there.
+func (m *Manager) prepare(a options.App, args string) (spec, error) {
+	sp, err := m.specOf(a)
+	if err != nil {
+		return spec{}, err
+	}
+	if args = strings.TrimSpace(args); args != "" {
+		if sp.shell != "" {
+			sp.shell += " " + args
+		} else {
+			sp.args = append(sp.args[:len(sp.args):len(sp.args)], options.SplitArgs(args)...)
+		}
+	}
+	if sp.dir != "" {
+		if info, err := os.Stat(sp.dir); err != nil || !info.IsDir() {
+			return spec{}, fmt.Errorf("作業ディレクトリがありません: %s", sp.dir)
+		}
+	}
+	return sp, nil
+}
+
+// Start starts the app with an ID by hand, unless it is running: one that
+// waits out its delay starts now. Why it could not is returned, and written
+// to the state as well. An event app does not start by hand.
 func (m *Manager) Start(id string) error {
+	return m.start(id, true)
+}
+
+func (m *Manager) start(id string, byHand bool) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed {
@@ -257,25 +294,27 @@ func (m *Manager) Start(id string) error {
 	if !ok {
 		return errors.New("登録されていないアプリです")
 	}
-	if m.procs[id] != nil {
+	if a.Event && byHand {
+		return errors.New("イベントモードのアプリは手動で起動できません")
+	}
+	if m.procs[id] != nil || a.Event && m.fired[id] {
 		return nil
 	}
 	// Whatever comes of the start, the state it writes ends the wait.
 	m.unwait(id)
 
-	sp, err := m.specOf(a)
-	var h handle
-	if err == nil {
-		if sp.dir != "" {
-			if info, serr := os.Stat(sp.dir); serr != nil || !info.IsDir() {
-				err = fmt.Errorf("作業ディレクトリがありません: %s", sp.dir)
-			}
-		}
+	args := ""
+	if a.Event {
+		args = a.StartArgs
+		m.fired[id] = true
 	}
+	sp, err := m.prepare(a, args)
+	var h handle
 	// An app that runs already, started by hand or left by a booter before
 	// this one, is not started a second time: the booter follows the one
 	// there is. What a command line runs cannot be told from outside.
-	if err == nil && sp.shell == "" {
+	// An event is run for what it does, whatever else runs.
+	if err == nil && sp.shell == "" && !a.Event {
 		if found := m.running(sp.path, sp.args); found != nil {
 			p := &proc{h: found, detached: true, found: true, done: make(chan struct{})}
 			m.procs[id] = p
@@ -339,9 +378,13 @@ func exitText(err error) string {
 
 // Stop asks the app with an ID to stop, if the booter started it. It does
 // not wait for the app to end: the state follows as it does. An app that
-// waits out its delay does not start.
+// waits out its delay does not start. An event app is left alone.
 func (m *Manager) Stop(id string) {
 	m.mu.Lock()
+	if a, ok := m.find(id); ok && a.Event {
+		m.mu.Unlock()
+		return
+	}
 	p := m.procs[id]
 	if p != nil {
 		p.stopping = true
@@ -360,12 +403,12 @@ func (m *Manager) Stop(id string) {
 // StopForVR stops the apps that go with SteamVR, as it is gone and the
 // booter stays: those running that are not detached, and those that wait
 // out their delay, but for the apps that start with the booter, SteamVR or
-// not. It does not wait for them to end.
+// not, and the event apps. It does not wait for them to end.
 func (m *Manager) StopForVR() {
 	m.mu.Lock()
 	var ids []string
 	for _, a := range m.apps {
-		if a.AutoStart && a.StartsOn() == options.StartOnBooter {
+		if a.Event || a.AutoStart && a.StartsOn() == options.StartOnBooter {
 			continue
 		}
 		if p := m.procs[a.ID]; (p != nil && !p.detached && !p.stopping) || m.waiting[a.ID] != nil {
@@ -380,27 +423,91 @@ func (m *Manager) StopForVR() {
 
 // AutoStart starts the apps that start by themselves on an occasion,
 // options.StartOnBooter or options.StartOnSteamVR: at once, or each after
-// its own delay, counted from now.
+// its own delay, counted from now. The event apps do too, but once only.
 func (m *Manager) AutoStart(on string) {
 	for _, a := range m.Apps() {
 		switch {
-		case !a.AutoStart || a.StartsOn() != on:
+		case !a.AutoStart && !a.Event || a.StartsOn() != on:
 		case a.StartDelay > 0:
 			m.startLater(a, time.Duration(a.StartDelay)*m.second)
 		default:
-			_ = m.Start(a.ID)
+			_ = m.start(a.ID, false)
 		}
 	}
 }
 
-// Shutdown stops every app that is not detached and waits until they have
-// ended, as the booter quits. Nothing starts after it.
+// runExits runs the event apps as the booter quits, all at once, and waits
+// for those that are not detached. One that takes too long is stopped.
+func (m *Manager) runExits(events []options.App) {
+	type run struct {
+		name string
+		h    handle
+		done chan struct{}
+	}
+	var tied []run
+	for _, a := range events {
+		sp, err := m.prepare(a, a.ExitArgs)
+		var h handle
+		if err == nil {
+			h, err = startProc(sp, a.Detached)
+		}
+		if err != nil {
+			m.log.Error("終了時のイベントを実行できませんでした", zap.String("name", a.Name), zap.Error(err))
+			continue
+		}
+		m.log.Info("終了時のイベントを実行しました", zap.String("name", a.Name), zap.Bool("detached", a.Detached))
+		r := run{a.Name, h, make(chan struct{})}
+		go func() {
+			defer close(r.done)
+			if err := r.h.wait(); err != nil {
+				m.log.Warn("終了時のイベントが異常終了しました", zap.String("name", r.name), zap.String("result", exitText(err)))
+			}
+		}()
+		if !a.Detached {
+			tied = append(tied, r)
+		}
+	}
+	limit, cancel := context.WithTimeout(context.Background(), m.exitWait)
+	defer cancel()
+	for _, r := range tied {
+		select {
+		case <-r.done:
+		case <-limit.Done():
+			// Those that have ended by now are not to be stopped.
+			select {
+			case <-r.done:
+			default:
+				m.log.Warn("終了時のイベントが時間内に終わらないため停止します", zap.String("name", r.name))
+				r.h.stop()
+			}
+		}
+	}
+}
+
+// Shutdown runs the event apps for the booter's end, then stops every app
+// that is not detached and waits until they have ended, as the booter quits.
+// Nothing starts after it.
 func (m *Manager) Shutdown() {
 	m.mu.Lock()
+	var events []options.App
+	if !m.closed {
+		for _, a := range m.apps {
+			if a.Event {
+				events = append(events, a)
+			}
+		}
+	}
 	m.closed = true
 	for id := range m.waiting {
 		m.unwait(id)
 	}
+	m.mu.Unlock()
+
+	// The other apps still run then: an event may have something to tell
+	// them.
+	m.runExits(events)
+
+	m.mu.Lock()
 	var tied []*proc
 	for _, p := range m.procs {
 		if !p.detached {

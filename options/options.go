@@ -67,6 +67,13 @@ type App struct {
 	// Detached leaves the app running as the booter quits. Without it the
 	// app always stops with the booter.
 	Detached bool `json:"detached"`
+	// Event has the app run by itself only, once as the booter starts and
+	// once as it quits, and never by hand: StartOn and StartDelay say when
+	// the first is, whatever AutoStart says. StartArgs and ExitArgs are the
+	// arguments added each time, as they are typed on a command line.
+	Event     bool   `json:"event,omitempty"`
+	StartArgs string `json:"start_args,omitempty"`
+	ExitArgs  string `json:"exit_args,omitempty"`
 }
 
 // StartsOn is when the app starts by itself: StartOnSteamVR unless it was
